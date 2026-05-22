@@ -78,6 +78,9 @@ jobs:
             yt-dlp -x \
               --audio-format mp3 \
               --audio-quality "$BITRATE" \
+              --extractor-args "youtube:player-client=android,web;client=android" \
+              --sleep-interval 3 \
+              --max-sleep-interval 8 \
               --output "release_files/%(title)s - %(id)s.%(ext)s" \
               --restrict-filenames \
               "$URL"
@@ -86,14 +89,17 @@ jobs:
           else
             # دانلود ویدیو با کیفیت مشخص
             case "$QUALITY" in
-              "1080p") FORMAT_SELECTOR="bestvideo[height<=1080]+bestaudio/best[height<=1080]" ;;
-              "720p")  FORMAT_SELECTOR="bestvideo[height<=720]+bestaudio/best[height<=720]" ;;
-              *)       FORMAT_SELECTOR="bestvideo[height<=720]+bestaudio/best[height<=720]" ;;
+              "1080p") FORMAT_SELECTOR="bv*[height<=1080]+ba/b" ;;
+              "720p")  FORMAT_SELECTOR="bv*[height<=720]+ba/b" ;;
+              *)       FORMAT_SELECTOR="bv*[height<=720]+ba/b" ;;
             esac
             
             yt-dlp \
               -f "$FORMAT_SELECTOR" \
+              --extractor-args "youtube:player-client=android,web;client=android" \
               --merge-output-format mp4 \
+              --sleep-interval 3 \
+              --max-sleep-interval 8 \
               --output "release_files/%(title)s - %(id)s.%(ext)s" \
               --restrict-filenames \
               "$URL"
