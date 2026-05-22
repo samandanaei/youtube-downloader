@@ -1,0 +1,196 @@
+name: دانلودر یوتیوب با yt-dlp
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: 'YouTube video URL'
+        required: true
+        type: string
+      output_format:
+        description: 'نوع خروجی'
+        required: true
+        type: choice
+        options:
+          - mp4 (video)
+          - mp3 (audio only)
+        default: 'mp4 (video)'
+      desired_quality:
+        description: 'کیفیت (ویدیو: 720p, 1080p | صدا: 128k, 192k, 320k)'
+        required: false
+        type: string
+        default: '720p'
+      max_part_mb:
+        description: 'حداکثر حجم هر قسمت (MB) - 0 = بدون تقسیم'
+        required: false
+        type: string
+        default: '90'
+      upload_method:
+        description: '📤 روش ذخیره نهایی'
+        required: true
+        type: choice
+        options:
+          - repository (push to repo)
+          - release (GitHub Releases)
+        default: 'repository (push to repo)'
+      release_tag:
+        description: '🏷️ نام تگ ریلیز (فقط در صورت انتخاب Release)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  youtube-download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: 📂 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🔧 Install yt-dlp and dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg zip
+          pip install -U yt-dlp
+
+      - name: 📥 Download with yt-dlp
+        id: download
+        run: |
+          mkdir -p release_files
+          
+          URL="${{ github.event.inputs.video_url }}"
+          FORMAT="${{ github.event.inputs.output_format }}"
+          QUALITY="${{ github.event.inputs.desired_quality }}"
+          
+          if [[ "$FORMAT" == *"mp3"* ]]; then
+            # دانلود فقط صدا
+            case "$QUALITY" in
+              "320k") BITRATE="320k" ;;
+              "192k") BITRATE="192k" ;;
+              "128k") BITRATE="128k" ;;
+              *) BITRATE="192k" ;;
+            esac
+            
+            yt-dlp -x \
+              --audio-format mp3 \
+              --audio-quality "$BITRATE" \
+              --output "release_files/%(title)s - %(id)s.%(ext)s" \
+              --restrict-filenames \
+              "$URL"
+            
+            EXTENSION="mp3"
+          else
+            # دانلود ویدیو با کیفیت مشخص
+            case "$QUALITY" in
+              "1080p") FORMAT_SELECTOR="bestvideo[height<=1080]+bestaudio/best[height<=1080]" ;;
+              "720p")  FORMAT_SELECTOR="bestvideo[height<=720]+bestaudio/best[height<=720]" ;;
+              *)       FORMAT_SELECTOR="bestvideo[height<=720]+bestaudio/best[height<=720]" ;;
+            esac
+            
+            yt-dlp \
+              -f "$FORMAT_SELECTOR" \
+              --merge-output-format mp4 \
+              --output "release_files/%(title)s - %(id)s.%(ext)s" \
+              --restrict-filenames \
+              "$URL"
+            
+            EXTENSION="mp4"
+          fi
+          
+          # پیدا کردن فایل دانلود شده
+          DOWNLOADED_FILE=$(ls release_files/*.$EXTENSION 2>/dev/null | head -1)
+          
+          if [ -z "$DOWNLOADED_FILE" ]; then
+            echo "❌ Download failed - no file found"
+            exit 1
+          fi
+          
+          FILENAME=$(basename "$DOWNLOADED_FILE")
+          echo "✅ Downloaded: $FILENAME"
+          
+          # ذخیره اطلاعات برای steps بعدی
+          echo "filename=$FILENAME" >> $GITHUB_OUTPUT
+          echo "extension=$EXTENSION" >> $GITHUB_OUTPUT
+          
+          # استخراج عنوان ویدیو
+          TITLE=$(echo "$FILENAME" | sed 's/ - [a-zA-Z0-9_-]*\..*$//')
+          echo "title=$TITLE" >> $GITHUB_OUTPUT
+
+      - name: ✂️ Split Large File (if needed)
+        id: split
+        run: |
+          FILENAME="${{ steps.download.outputs.filename }}"
+          THRESH_MB="${{ github.event.inputs.max_part_mb }}"
+          
+          if [[ "$THRESH_MB" -le 0 ]] || [[ "$THRESH_MB" -gt 1900 ]]; then
+            echo "No splitting needed (disabled or too large)"
+            echo "split_done=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          FILESIZE=$(stat -c%s "release_files/$FILENAME" 2>/dev/null || echo 0)
+          THRESH_BYTES=$((THRESH_MB * 1024 * 1024))
+          
+          if [ "$FILESIZE" -gt "$THRESH_BYTES" ]; then
+            echo "🔪 Splitting into ${THRESH_MB}MB parts..."
+            cd release_files
+            BASE="${FILENAME%.*}"
+            zip -r -s "${THRESH_MB}m" "${BASE}.zip" "./$FILENAME"
+            rm -- "$FILENAME"
+            cd ..
+            echo "split_done=true" >> $GITHUB_OUTPUT
+            echo "✅ Split completed"
+            ls -lh release_files/
+          else
+            echo "📦 No split needed ($(( FILESIZE / 1024 / 1024 )) MB)"
+            echo "split_done=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: 📅 Get Current Date
+        id: get_date
+        run: echo "date=$(date '+%Y-%m-%d %H:%M:%S')" >> $GITHUB_OUTPUT
+
+      - name: 📤 Push to Repository
+        if: github.event.inputs.upload_method == 'repository (push to repo)'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          mkdir -p downloads
+          mv release_files/* downloads/
+          git add downloads/
+          git commit -m "YouTube: ${{ steps.download.outputs.title }} [skip ci]" || echo "Nothing to commit"
+          git push
+          echo "✅ Pushed to repository"
+
+      - name: 📤 Upload to GitHub Releases
+        if: github.event.inputs.upload_method == 'release (GitHub Releases)'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag != '' && github.event.inputs.release_tag || format('yt-{0}', github.run_number) }}
+          name: "${{ steps.download.outputs.title }}"
+          body: |
+            ## 🎬 YouTube Download
+            
+            | مورد | مقدار |
+            |------|-------|
+            | **عنوان** | ${{ steps.download.outputs.title }} |
+            | **لینک اصلی** | ${{ github.event.inputs.video_url }} |
+            | **کیفیت** | ${{ github.event.inputs.desired_quality }} |
+            | **فرمت** | ${{ github.event.inputs.output_format }} |
+            | **تاریخ دانلود** | ${{ steps.get_date.outputs.date }} |
+            | **تقسیم شده** | ${{ steps.split.outputs.split_done == 'true' && 'بله' || 'خیر' }} |
+            
+            ---
+            ⚡ دانلود شده با yt-dlp
+          files: release_files/*
+          token: ${{ secrets.GITHUB_TOKEN }}
+          draft: false
+          prerelease: false
+
+      - name: 🧹 Cleanup
+        if: always()
+        run: rm -rf release_files 2>/dev/null || true
